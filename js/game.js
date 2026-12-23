@@ -127,7 +127,13 @@ export class Game {
     const mult = multOf(this.combo), pts = GRADES[grade].pts * mult;
     this.score += pts;
     const holeY = this.y(w.midi);
-    this.assist = { y: holeY, t: 0.35 };
+    // Riding the hole out suits one wall at a time. In a run the walls are
+    // about 64px apart and the ball is over timber four fifths of the time, so
+    // pinning it to the hole just passed would hold it off the note now due.
+    // There it gets a flick instead, and the train of holes reads as the line.
+    this.assist = this.phrase.kind === 'run'
+      ? { y: holeY, until: performance.now() + 120 }
+      : { y: holeY, wall: w, ph: this.phrase };
     A.chime(w.midi, grade); A.haptic(grade === 'perfect' ? 'perfect' : 'hit');
     const n = this.phrase.kind === 'single' ? (grade === 'perfect' ? 46 : 28) : (grade === 'perfect' ? 16 : 9);
     const col = grade === 'perfect' ? '255,209,102' : '94,227,155';
@@ -215,7 +221,18 @@ export class Game {
       this.shake = Math.max(0, this.shake - dt * 2.5);
       this.kick = Math.max(0, this.kick - dt * 3);
       this.flash = Math.max(0, this.flash - dt * 3);
-      if (this.assist) { this.assist.t -= dt; if (this.assist.t <= 0) this.assist = null; }
+      // Let go only once the wall's trailing edge is behind the ball: the ball
+      // rides the hole the whole way through and comes out the far side, and
+      // whatever the voice does after that is free.
+      if (this.assist) {
+        // Hold the phrase itself, not this.phrase: a finished phrase is moved to
+        // `leaving` 500ms after its last wall opens, which is well before that
+        // wall has finished crossing the ball. Reading this.phrase here let go
+        // of the ball mid-pipe, which is the whole bug.
+        const aw = this.assist.wall, ap = this.assist.ph;
+        if (this.assist.until) { if (performance.now() > this.assist.until) this.assist = null; }
+        else if (!aw || !ap || aw.x + ap.ww / 2 < this.bx - this.br) this.assist = null;
+      }
       this.draw(dt, v);
     }
     this.raf = requestAnimationFrame(t => this.frame(t));
@@ -232,6 +249,7 @@ export class Game {
       // listening window: opens LEAD seconds before the wall reaches the ball (single) or one beat before (runs)
       const lead = p.kind === 'single' ? (w.x - contact) <= p.speed * LEAD : (w.x - bx) <= p.speed * p.gap * 0.9;
       const near = w.state === 'gate' || lead;
+      w.near = near;
       if (near && v != null && !A.isPlaying()) {
         w.heard = true;
         const c = (v - w.midi) * 100;
@@ -311,8 +329,24 @@ export class Game {
     if (this.assist) { ty = this.assist.y; k = 30; }
     this.ballY += (ty - this.ballY) * Math.min(1, dt * k);
     const r = this.br;
+    for (const ph of [this.phrase, ...this.leaving]) {
+      if (!ph || ph.kind === 'run') continue;
+      const lim = ph.ww / 2 + r;
+      for (const w of ph.walls) {
+        if (w.state === 'fail' || !w.done || Math.abs(w.x - this.bx) > lim) continue;
+        const cy = this.y(w.midi), gap = this.holeHalf() - r * 0.35;
+        if (gap > 0) this.ballY = Math.max(cy - gap, Math.min(cy + gap, this.ballY));
+        break;
+      }
+    }
     const bx = this.bx - this.kick * 16 + (this.shake > 0 ? Math.sin(performance.now() / 18) * 6 * this.shake : 0);
     const inTune = tgt && v != null && Math.abs(v - tgt.midi) * 100 <= this.o.tol;
+    if (tgt && tgt.near && !blind && !(this.phrase && this.phrase.hideHole)) {
+      const ly = this.y(tgt.midi);
+      c.strokeStyle = inTune ? 'rgba(94,227,155,.85)' : 'rgba(255,138,42,.5)';
+      c.lineWidth = inTune ? 3 : 2;
+      c.beginPath(); c.moveTo(bx + r + 2, ly); c.lineTo(Math.max(bx + r + 2, tgt.x), ly); c.stroke();
+    }
     if (inTune) { c.fillStyle = 'rgba(94,227,155,.2)'; c.beginPath(); c.arc(bx, this.ballY, r * 1.9, 0, 7); c.fill(); }
     // lock ring: fills while you hold the note in tune near the wall
     if (tgt && this.phrase && tgt.lock > 0) {
